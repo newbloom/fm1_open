@@ -1,0 +1,75 @@
+name: FM1 firmware
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README*'
+      - 'THIRD_PARTY.md'
+      - 'LICENSE.md'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    env:
+      JL_INSTALLER_URL: https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe
+      JL_INSTALLER_SHA256: 399bd518a28e47a7a0394506cebd5bf658748a58cd6b7c02512e24b4b88c5a5e
+      FM1_PI32_TOOLCHAIN: C:\JL\pi32
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore JieLi 2.5.3 toolchain cache
+        id: toolchain-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\JL\pi32
+          key: jieli-pi32-2.5.3-${{ env.JL_INSTALLER_SHA256 }}
+
+      - name: Install JieLi 2.5.3 toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'JL-2.5.3.exe'
+          Invoke-WebRequest -Uri $env:JL_INSTALLER_URL -OutFile $installer -UseBasicParsing
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cne $env:JL_INSTALLER_SHA256) { throw "JieLi installer SHA-256 mismatch: $hash" }
+          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/DIR=C:\JL' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "JieLi installer failed ($($process.ExitCode))" }
+
+      - name: Verify toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clang = Join-Path $env:FM1_PI32_TOOLCHAIN 'bin\clang.exe'
+          if (!(Test-Path -LiteralPath $clang)) { throw "Missing $clang" }
+          $hash = (Get-FileHash -LiteralPath $clang -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cne 'd4bc97cf421c1ccc373dd8924ce88720ff7457b3f1478d15df4aeda6ae923bce') { throw "clang.exe SHA-256 mismatch: $hash" }
+          & $clang --version | Select-Object -First 2
+
+      - name: Build firmware
+        run: .\sdk\Build.ps1 -FirmwareOnly -Toolchain $env:FM1_PI32_TOOLCHAIN
+
+      - name: Check firmware report
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $report = Get-Content -LiteralPath 'build\dx7\firmware-report.json' -Raw | ConvertFrom-Json
+          if (!$report.passed) { throw 'firmware-report.json does not report passed=true' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fm1-firmware-${{ github.sha }}
+          path: |
+            build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc
+            build/dx7/firmware-report.json
+            build/dx7/package-report.json
+            build/dx7/build-identity.json
+            build/dx7/sdk.elf
+            build/dx7/sdk.map
+          if-no-files-found: error
