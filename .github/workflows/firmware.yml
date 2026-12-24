@@ -16,6 +16,7 @@ permissions:
 jobs:
   firmware:
     runs-on: windows-latest
+    timeout-minutes: 45
     defaults:
       run:
         shell: powershell
@@ -38,11 +39,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $installer = Join-Path $env:RUNNER_TEMP 'JL-2.5.3.exe'
-          Invoke-WebRequest -Uri $env:JL_INSTALLER_URL -OutFile $installer -UseBasicParsing
+          Write-Host 'Downloading JieLi 2.5.3 installer'
+          & curl.exe --fail --location --silent --show-error --retry 3 --output $installer $env:JL_INSTALLER_URL
+          if ($LASTEXITCODE -ne 0) { throw "Download failed ($LASTEXITCODE)" }
           $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($hash -cne $env:JL_INSTALLER_SHA256) { throw "JieLi installer SHA-256 mismatch: $hash" }
-          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/DIR=C:\JL' -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "JieLi installer failed ($($process.ExitCode))" }
+          $log = Join-Path $env:RUNNER_TEMP 'JL-2.5.3-install.log'
+          Write-Host 'Installing JieLi 2.5.3 to C:\JL'
+          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/DIR=C:\JL', ('/LOG=' + $log) -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 }
+            throw "JieLi installer failed ($($process.ExitCode))"
+          }
 
       - name: Verify toolchain
         run: |
