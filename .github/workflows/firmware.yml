@@ -47,28 +47,35 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($hash -cne $env:JL_INSTALLER_SHA256) { throw "JieLi installer SHA-256 mismatch: $hash" }
 
-      - name: Install JieLi 2.5.3 toolchain
+      # The official installer shows a blocking message box even with /VERYSILENT
+      # (an Inno [Code] MsgBox), so extract the same files with innoextract instead.
+      - name: Extract JieLi 2.5.3 toolchain
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         timeout-minutes: 12
         run: |
           $ErrorActionPreference = 'Stop'
           $installer = Join-Path $env:RUNNER_TEMP 'JL-2.5.3.exe'
-          $log = Join-Path $env:RUNNER_TEMP 'JL-2.5.3-install.log'
-          Write-Host 'Running Inno Setup installer silently'
-          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/DIR=C:\JL', ('/LOG=' + $log) -PassThru
-          if (!$process.WaitForExit(600000)) {
-            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 }
-            throw 'JieLi installer timed out'
+          $zip = Join-Path $env:RUNNER_TEMP 'innoextract-1.9-windows.zip'
+          & curl.exe --fail --location --silent --show-error --retry 2 --output $zip 'https://github.com/dscharrer/innoextract/releases/download/1.9/innoextract-1.9-windows.zip'
+          if ($LASTEXITCODE -ne 0) { throw "innoextract download failed ($LASTEXITCODE)" }
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($zipHash -cne '6989342c9b026a00a72a38f23b62a8e6a22cc5de69805cf47d68ac2fec993065') { throw "innoextract SHA-256 mismatch: $zipHash" }
+          $tools = Join-Path $env:RUNNER_TEMP 'innoextract'
+          Expand-Archive -LiteralPath $zip -DestinationPath $tools -Force
+          $extract = Join-Path $env:RUNNER_TEMP 'JL-extract'
+          Write-Host 'Extracting the JieLi installer payload'
+          & (Join-Path $tools 'innoextract.exe') --extract --output-dir $extract $installer
+          if ($LASTEXITCODE -ne 0) { throw "innoextract failed ($LASTEXITCODE)" }
+          $clang = Get-ChildItem -LiteralPath $extract -Recurse -Filter 'clang.exe' -File |
+            Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+          if (!$clang) { throw 'clang.exe not found in the extracted toolchain' }
+          $pi32 = Split-Path -Parent $clang.DirectoryName
+          if ($pi32 -ine $env:FM1_PI32_TOOLCHAIN) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $env:FM1_PI32_TOOLCHAIN) | Out-Null
+            if (Test-Path -LiteralPath $env:FM1_PI32_TOOLCHAIN) { Remove-Item -LiteralPath $env:FM1_PI32_TOOLCHAIN -Recurse -Force }
+            Move-Item -LiteralPath $pi32 -Destination $env:FM1_PI32_TOOLCHAIN
           }
-          if ($process.ExitCode -ne 0) {
-            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 }
-            throw "JieLi installer failed ($($process.ExitCode))"
-          }
-          if (!(Test-Path -LiteralPath (Join-Path $env:FM1_PI32_TOOLCHAIN 'bin\clang.exe'))) {
-            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 }
-            Get-ChildItem -LiteralPath 'C:\JL' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
-            throw 'Toolchain not found at C:\JL\pi32 after installation'
-          }
+          if (!(Test-Path -LiteralPath (Join-Path $env:FM1_PI32_TOOLCHAIN 'bin\clang.exe'))) { throw 'Toolchain missing after extraction' }
 
       - name: Verify toolchain
         run: |
