@@ -84,7 +84,8 @@ jobs:
           if (!(Test-Path -LiteralPath $clang)) { throw "Missing $clang" }
           $hash = (Get-FileHash -LiteralPath $clang -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($hash -cne 'd4bc97cf421c1ccc373dd8924ce88720ff7457b3f1478d15df4aeda6ae923bce') { throw "clang.exe SHA-256 mismatch: $hash" }
-          & $clang --version | Select-Object -First 2
+          & $clang --version
+          if ($LASTEXITCODE -ne 0) { throw "clang.exe --version failed ($LASTEXITCODE)" }
 
       - name: Build firmware
         run: .\sdk\Build.ps1 -FirmwareOnly -Toolchain $env:FM1_PI32_TOOLCHAIN
